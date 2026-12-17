@@ -1,10 +1,10 @@
 /**
- * AnimeD23 (animed23.com) - plugin para Nuvio
- * Flujo: TMDB -> pagina del episodio /capitulo/<slug>-temporada-N-ep-M/
+ * AnimeD23 (wvw.animed23.com) - plugin para Nuvio
+ * Flujo: TMDB -> pagina de la serie /anime/<slug>/ -> episodio /<numero>/capitulo/<slug>-ep-M/
  *        -> iframe https://animed23.online/container.php?id=<ID>
  *        -> container.php?id=<ID>&open=1 (pantalla de idiomas) -> &lang=LAT|SUB|... (botones data-player-url)
  *        -> extractor por servidor.
- * Slugs: ver baseSlugsOf/episodeSlugs (AniList da el titulo romaji y el del arco; /?s= y la pagina de la serie son el respaldo).
+ * Slugs de serie: ver seriesSlugs (AniList da el titulo romaji y el del arco; /?s= es el respaldo).
  * Idiomas vistos: SUB, LAT, CAST. Servidores vistos en LAT/CAST: Byse, Omega (mp4 en archive.org), MEGA, Epsilon, Abyss.
  * En SUB: Byse, Omega, MEGA, OK (ok.ru), Abyss. Nota: en SUB el Omega esta roto en la propia pagina del sitio (da 403), no es fallo del plugin.
  */
@@ -13,7 +13,7 @@ if (typeof globalThis.setTimeout !== "function") {
   globalThis.clearTimeout = function () {};
 }
 
-var AD_BASE = "https://animed23.com";
+var AD_BASE = "https://wvw.animed23.com";
 var TMDB_API_KEY = "56db0ec297530920213e1503706b81ff";
 var UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
 var MOBILE_UA = "Mozilla/5.0 (Linux; Android 13; moto g82 5G) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/154.0.0.0 Mobile Safari/537.36";
@@ -29,10 +29,10 @@ var ENABLED_SOURCES = {
 };
 // Servidores sin extractor cuyo HTML se vuelca en pantalla cuando DEBUG esta activo
 // Epsilon solo se vuelca si NO es peeplayer.com (ese ya se conoce)
-var DUMP_SOURCES = { Epsilon: true, Abyss: false };
+var DUMP_SOURCES = { Epsilon: false, Abyss: false };
 
-var VERSION = "1.0.2"; // se muestra en el diagnostico para saber que copia del plugin esta cargando Nuvio
-var DEBUG = false; // diagnostico apagado. Poner en true para ver el diagnostico en pantalla.
+var VERSION = "2.5"; // se muestra en el diagnostico para saber que copia del plugin esta cargando Nuvio
+var DEBUG = true; // el diagnostico solo aparece en pantalla cuando no sale ningun video
 var DUMP_MAX = 30000; // maximo de caracteres por volcado
 var TRACE = [];
 var DUMPS = [];
@@ -218,31 +218,28 @@ function baseSlugsOf(info) {
   });
   return bases;
 }
-function episodeSlugs(info, season, episode, arc) {
+var ROMAN = ["", "", "ii", "iii", "iv", "v", "vi"];
+// Posibles nombres de la pagina de la serie, del mas probable al menos probable
+function seriesSlugs(info, season, arc) {
   var bases = baseSlugsOf(info);
   var out = [];
-  function add(x) { if (x && out.indexOf(x) === -1) out.push(x); }
-  var arcSlugs = [];
-  function addArc(x) { if (x && x.length >= 4 && arcSlugs.indexOf(x) === -1) arcSlugs.push(x); }
-  (arc || []).forEach(function (t) { addArc(slugify(t)); });
-  // Nombre de la temporada en TMDB, si no es generico (ej. "Santen Sensou-hen")
-  var sn = info.seasonName;
-  if (sn && season > 1 && !/^(season|temporada|specials?|especiales?)\b/i.test(sn) && slugify(sn).length >= 4) {
-    bases.forEach(function (b) { addArc(slugify(b + " " + sn)); });
-  }
+  function add(x) { if (x && x.length >= 2 && out.indexOf(x) === -1) out.push(x); }
   if (season > 1) {
-    // Con temporada mayor a 1, el titulo a secas seria la serie equivocada (temporada 1)
-    arcSlugs.forEach(function (sl) { if (bases.indexOf(sl) === -1) add(sl + "-ep-" + episode); });
+    (arc || []).forEach(function (t) { var sl = slugify(t); if (bases.indexOf(sl) === -1) add(sl); });
+    var sn = info.seasonName;
+    if (sn && !/^(season|temporada|specials?|especiales?)\b/i.test(sn) && slugify(sn).length >= 4) {
+      bases.forEach(function (b) { add(slugify(b + " " + sn)); });
+    }
     bases.forEach(function (b) {
-      add(b + "-temporada-" + season + "-ep-" + episode);
-      add(b + "-" + season + "-ep-" + episode);
-      add(b + "-season-" + season + "-ep-" + episode);
+      add(b + "-temporada-" + season);
+      if (ROMAN[season]) add(b + "-" + ROMAN[season]);
+      add(b + "-" + season);
     });
   } else {
-    bases.forEach(function (b) { add(b + "-ep-" + episode); add(b + "-temporada-1-ep-" + episode); });
-    arcSlugs.forEach(function (sl) { add(sl + "-ep-" + episode); });
+    bases.forEach(add);
+    (arc || []).forEach(function (t) { add(slugify(t)); });
   }
-  return out.slice(0, 16);
+  return out;
 }
 // Busca el iframe del reproductor: .../container.php?id=<ID>
 function findContainer(html) {
@@ -257,8 +254,8 @@ function pageTitle(html) {
 function cleanPageTitle(t) {
   return stripSeasonWords(String(t || "").replace(/\s+(sub|latino|castellano)\b.*$/i, "").replace(/\bep\.?\s*\d+.*$/i, ""));
 }
-async function probeSlug(slug) {
-  var url = AD_BASE + "/capitulo/" + slug + "/";
+async function probeEpisode(url) {
+  var slug = url.replace(/\/+$/, "").split("/").pop();
   try {
     var r = await fetchPage(url, { "Referer": AD_BASE + "/" });
     var cont = findContainer(r.text);
@@ -269,27 +266,51 @@ async function probeSlug(slug) {
     return { slug: slug, error: shortErr(e) };
   }
 }
-// Prueba una lista de slugs en paralelo y devuelve la primera pagina cuyo titulo coincide con la serie
-async function probeAll(slugs, verifyTitles, label) {
-  if (!slugs.length) return null;
-  trace(label + " slugs: " + slugs.join(", "));
-  var probes = await Promise.all(slugs.map(probeSlug));
-  var n404 = 0, found = [];
-  probes.forEach(function (p) {
-    if (p.container) { found.push(p); trace("slug " + p.slug + ": HTTP " + p.status + ", iframe " + p.container.id); }
-    else if (p.blocked) trace("slug " + p.slug + ": bloqueado (Cloudflare) HTTP " + p.status);
-    else if (p.error) trace("slug " + p.slug + ": fallo " + p.error);
-    else if (p.status === 404) n404++;
-    else trace("slug " + p.slug + ": HTTP " + p.status + (p.noContainer ? " sin iframe container.php" : ""));
-  });
-  if (n404) trace(n404 + " slugs con HTTP 404");
-  for (var i = 0; i < found.length; i++) {
-    var t = pageTitle(found[i].html);
-    var sim = bestSimilarity(cleanPageTitle(t), verifyTitles);
-    trace("titulo pagina '" + t + "' similitud " + sim.toFixed(2));
-    if (sim >= 0.6) return found[i];
+// Abre la pagina de la serie y devuelve el enlace del episodio pedido (con su numero: /123/capitulo/...)
+// marked: el nombre de la serie ya indica la temporada (o es el arco), asi que vale un episodio sin "temporada-N"
+async function episodeFromSeries(seriesSlug, season, episode, verifyTitles, marked) {
+  try {
+    var r = await fetchPage(AD_BASE + "/anime/" + seriesSlug + "/", { "Referer": AD_BASE + "/" });
+    if (!r.ok) {
+      if (r.status !== 404) trace("serie " + seriesSlug + ": HTTP " + r.status + (looksBlocked(r.text, r.status) ? " (bloqueado)" : ""));
+      return null;
+    }
+    var items = r.text.match(/<li\b[^>]*\basan-episodio-item\b[\s\S]*?<\/li>/gi);
+    var area = items ? items.join("\n") : r.text;
+    var re = /(?:\/(\d+))?\/capitulo\/([a-z0-9%_.\-]+)\/?["'#?]/gi, m, total = 0;
+    var title = pageTitle(r.text).replace(/\s*[-|\u2013]\s*AnimeD23.*$/i, "");
+    var sim = Math.max(bestSimilarity(title, verifyTitles), bestSimilarity(seriesSlug.replace(/-/g, " "), verifyTitles));
+    while ((m = re.exec(area))) {
+      total++;
+      var sm = /^(.*?)(?:-temporada-(\d+))?-ep-(\d+)$/.exec(m[2]);
+      if (!sm || parseInt(sm[3], 10) !== episode) continue;
+      // Descarta enlaces de otras series que la pagina muestre a los lados
+      if (similarity(sm[1].replace(/-/g, " "), seriesSlug.replace(/-/g, " ")) < 0.5) continue;
+      var linkSeason = sm[2] ? parseInt(sm[2], 10) : null;
+      if (season > 1 ? !(linkSeason === season || (linkSeason === null && marked)) : (linkSeason !== null && linkSeason !== 1)) continue;
+      if (sim < 0.5) { trace("serie " + seriesSlug + ": el titulo '" + title + "' no coincide"); return null; }
+      return AD_BASE + (m[1] ? "/" + m[1] : "") + "/capitulo/" + m[2] + "/";
+    }
+    trace("serie " + seriesSlug + ": HTTP " + r.status + ", " + total + " enlaces, sin el episodio " + episode);
+  } catch (e) {
+    trace("serie " + seriesSlug + " fallo: " + shortErr(e));
   }
-  if (found.length) trace("hay paginas pero el titulo no coincide con la serie; se descartan");
+  return null;
+}
+// Prueba varias paginas de serie en paralelo (en orden de preferencia)
+async function trySeries(slugs, season, episode, verifyTitles, markedList, label) {
+  if (!slugs.length) return null;
+  trace(label + " series: " + slugs.join(", "));
+  var urls = await Promise.all(slugs.map(function (sl) {
+    var marked = markedList.indexOf(sl) !== -1;
+    return episodeFromSeries(sl, season, episode, verifyTitles, marked);
+  }));
+  for (var i = 0; i < urls.length; i++) {
+    if (!urls[i]) continue;
+    var p = await probeEpisode(urls[i]);
+    if (p.container) return p;
+    trace("episodio " + urls[i] + ": HTTP " + (p.status || p.error) + " sin reproductor");
+  }
   return null;
 }
 // Respaldo: buscador del sitio (/?s=). Sus resultados enlazan a paginas de serie /anime/<slug>/
@@ -298,7 +319,7 @@ async function searchSeriesSlugs(queries, matchTitles) {
   for (var i = 0; i < queries.length; i++) {
     try {
       var r = await fetchPage(AD_BASE + "/?s=" + encodeURIComponent(queries[i]), { "Referer": AD_BASE + "/" });
-      var re = /href=["'](?:https?:\/\/animed23\.com)?\/anime\/([a-z0-9][a-z0-9\-]*)\/?["']/gi, m, n = 0;
+      var re = /href=["'](?:https?:\/\/(?:[a-z0-9]+\.)?animed23\.com)?\/anime\/([a-z0-9][a-z0-9\-]*)\/?["']/gi, m, n = 0;
       while ((m = re.exec(r.text))) {
         n++;
         var sim = bestSimilarity(m[1].replace(/-/g, " "), matchTitles);
@@ -310,64 +331,40 @@ async function searchSeriesSlugs(queries, matchTitles) {
     }
     if (Object.keys(scored).length >= 3) break;
   }
-  return Object.keys(scored).sort(function (a, b) { return scored[b] - scored[a]; }).slice(0, 3);
+  return Object.keys(scored).sort(function (a, b) { return scored[b] - scored[a]; }).slice(0, 4);
 }
-// Abre la pagina de la serie y busca el enlace /capitulo/<slug>-ep-N/
-async function episodeFromSeries(seriesSlug, season, episode, baseSlugs) {
-  try {
-    var r = await fetchPage(AD_BASE + "/anime/" + seriesSlug + "/", { "Referer": AD_BASE + "/" });
-    var re = /\/capitulo\/([a-z0-9][a-z0-9\-]*)\/?["'#?]/gi, m, links = [];
-    while ((m = re.exec(r.text))) { if (links.indexOf(m[1]) === -1) links.push(m[1]); }
-    trace("serie " + seriesSlug + ": HTTP " + r.status + ", " + links.length + " enlaces /capitulo/");
-    var isBase = baseSlugs.indexOf(seriesSlug) !== -1;
-    for (var i = 0; i < links.length; i++) {
-      var sm = /^(.*?)(?:-temporada-(\d+))?-ep-(\d+)$/.exec(links[i]);
-      if (!sm || parseInt(sm[3], 10) !== episode) continue;
-      var sSeason = sm[2] ? parseInt(sm[2], 10) : null;
-      if (season > 1) { if (sSeason === season || (sSeason === null && !isBase)) return links[i]; }
-      else if (sSeason === null || sSeason === 1) return links[i];
-    }
-  } catch (e) {
-    trace("serie " + seriesSlug + " fallo: " + shortErr(e));
-  }
-  return null;
+// Nombre que ya indica la temporada pedida
+function hasSeasonMark(slug, season) {
+  return new RegExp("-(?:(?:temporada|season)-)?" + season + "$").test(slug) || (!!ROMAN[season] && new RegExp("-" + ROMAN[season] + "(?:-|$)").test(slug));
 }
 async function findEpisodePage(info, season, episode) {
   var tried = [];
   function fresh(list) { var out = list.filter(function (x) { return tried.indexOf(x) === -1; }); tried = tried.concat(out); return out; }
   var verifyTitles = info.titles.slice();
 
-  // 1) Slugs que salen de TMDB (rapido: sin consultar nada mas)
-  var page = await probeAll(fresh(episodeSlugs(info, season, episode, null)), verifyTitles, "TMDB");
+  // 1) Nombres que salen de TMDB
+  var first = seriesSlugs(info, season, null).slice(0, 6);
+  var page = await trySeries(fresh(first), season, episode, verifyTitles, first, "TMDB");
   if (page) return page;
 
   // 2) Titulo romaji / del arco desde AniList
   var al = await getAniList(info);
   trace("AniList: " + al.related.length + " nombres relacionados; arco: " + (al.arc.join(" | ") || "ninguno"));
   verifyTitles = verifyTitles.concat(al.arc);
-  var arcSlugs = fresh(episodeSlugs(info, season, episode, al.arc));
+  var arcInfo = { titles: al.arc, seasonName: "" };
+  var second = seriesSlugs(info, season, al.arc).concat(season > 1 ? seriesSlugs(arcInfo, season, null) : []);
   if (season === 1 && !al.arc.length) {
-    // Sin entrada por fecha: se prueban los nombres parecidos (la verificacion de titulo evita la serie equivocada)
-    al.related.slice(0, 4).forEach(function (n) {
-      var sl = slugify(n) + "-ep-" + episode;
-      if (tried.indexOf(sl) === -1) { tried.push(sl); arcSlugs.push(sl); }
-    });
+    al.related.slice(0, 4).forEach(function (n) { second.push(slugify(n)); });
   }
-  page = await probeAll(arcSlugs, verifyTitles, "AniList");
+  second = second.filter(function (x, i) { return second.indexOf(x) === i; });
+  page = await trySeries(fresh(second).slice(0, 8), season, episode, verifyTitles, second, "AniList");
   if (page) return page;
 
-  // 3) Buscador del sitio -> pagina de la serie -> enlace del episodio
+  // 3) Buscador del sitio
   var queries = info.titles.slice(0, 2).concat(al.arc.slice(0, 2));
-  var series = await searchSeriesSlugs(queries, verifyTitles.concat(al.related.slice(0, 6)));
-  var bases = baseSlugsOf(info);
-  for (var i = 0; i < series.length; i++) {
-    var slug = await episodeFromSeries(series[i], season, episode, bases);
-    if (!slug || tried.indexOf(slug) !== -1) continue;
-    var p = await probeSlug(slug);
-    if (p.container) { trace("episodio hallado por la serie " + series[i] + ": " + slug); return p; }
-    trace("slug " + slug + " (de la serie " + series[i] + "): HTTP " + p.status + " sin iframe");
-  }
-  return null;
+  var found = await searchSeriesSlugs(queries, verifyTitles.concat(al.related.slice(0, 6)));
+  var marked = found.filter(function (x) { return hasSeasonMark(x, season); });
+  return trySeries(found, season, episode, verifyTitles.concat(al.related.slice(0, 6)), marked, "Buscador");
 }
 
 // ---------- reproductor (container.php) ----------
@@ -659,8 +656,7 @@ async function getStreams(tmdbId, type, season, episode) {
     console.error("[AnimeD23] Error: " + shortErr(err));
   }
   console.log("[AnimeD23] " + results.length + " streams");
-  var failed = TRACE.some(function (t) { return /fallo|sin servidores|no se encontro|bloqueado|error/.test(t); });
-  if (results.length === 0 || (DEBUG && (failed || DUMPS.length))) results = results.concat(diagnostic());
+  if (results.length === 0) results = results.concat(diagnostic());
   return results;
 }
 
