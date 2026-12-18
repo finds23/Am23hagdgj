@@ -32,7 +32,7 @@ var ENABLED_SOURCES = {
 var DUMP_SOURCES = { Epsilon: false, Abyss: false };
 
 var VERSION = "2.5"; // se muestra en el diagnostico para saber que copia del plugin esta cargando Nuvio
-var DEBUG = true; // el diagnostico solo aparece en pantalla cuando no sale ningun video
+var DEBUG = false; // el diagnostico solo aparece en pantalla cuando no sale ningun video
 var DUMP_MAX = 30000; // maximo de caracteres por volcado
 var TRACE = [];
 var DUMPS = [];
